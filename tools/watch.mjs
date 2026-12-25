@@ -1,4 +1,4 @@
-// "Da tenere d'occhio": ogni giorno sceglie 5 giocatori (più 3 economici) che secondo i risultati reali di oggi potrebbero crescere più di quanto dice SoccerRatings.
+// "Da tenere d'occhio": una volta a settimana, il martedì, sceglie 5 giocatori (più 3 economici) che secondo i risultati reali di oggi potrebbero crescere più di quanto dice SoccerRatings.
 // Uso: node tools/watch.mjs <cartella precedente> <cartella nuova>   (dopo projections.mjs, che scrive pool.gz e minutes/ nella cartella nuova)
 // Segnale 1, base in salita: SoccerRatings calcola il rating base di un club dall'ultima stagione finita; qui si stima dalla classifica in corso.
 // Segnale 2, minuti in crescita: minuti di oggi confrontati con quelli di un giro di almeno 6 giorni fa.
@@ -26,7 +26,9 @@ const K = 10; // partite "medie" aggiunte alla classifica: con poche giornate i 
 const old = json(join(PREV, 'watch.json')), state = json(join(OUT, 'state.json')) || {};
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, "\n### Da tenere d'occhio\n");
 const keepOld = why => { for (const f of ['watch.json', 'standings.json']) if (existsSync(join(PREV, f))) copyFileSync(join(PREV, f), join(OUT, f)); say(why); process.exit(0); };
-if (old && old.day >= today && Array.isArray(old.cheap)) keepOld('Già aggiornato oggi.');
+// Una lista a settimana: si rifà al primo giro utile da martedì (se martedì salta, il giorno dopo). Il giorno 0 del calendario Unix era un giovedì.
+const tuesday = today - (today + 4 - 2 + 7) % 7, date = d => new Date(d * 86400000).toISOString().slice(0, 10);
+if (old && old.day >= tuesday && Array.isArray(old.cheap) && !process.env.FORCE) keepOld('Lista della settimana già pronta (' + date(old.day) + '), prossima da martedì ' + date(tuesday + 7) + '.');
 if (state.left?.length || !state.pages) keepOld("Aspetto che l'elenco completo dei giocatori sia finito.");
 
 let slot = 0;
@@ -152,7 +154,7 @@ try {
   for (const x of pool2) { if (cheap.length >= 3) break; if (ct[x.team] || cl2[x.lid] || (x.age >= OLD && co >= MAX_OLD)) continue; if (x.age >= OLD) co++; ct[x.team] = cl2[x.lid] = 1; cheap.push(x); }
   for (const x of [...top, ...cheap]) { delete x.lid; delete x.extra; delete x.gain; x.score = +x.score.toFixed(2); }
   const was = new Map([...(old?.top || []), ...(old?.cheap || [])].map(x => [x.id, x.since || old.day])); for (const x of [...top, ...cheap]) x.since = was.get(x.id) || today;
-  writeFileSync(join(OUT, 'watch.json'), JSON.stringify({v: 1, u: Date.now(), day: today, leagues: cur.length - bad - still, clubs: club.size, up: [...club.values()].filter(c => c.nb - c.base >= MIN_GAIN).length, cand: good.length, ref: ref ? last - ref : 0, max: CHEAP, top, cheap}));
+  writeFileSync(join(OUT, 'watch.json'), JSON.stringify({v: 1, u: Date.now(), day: today, next: tuesday + 7, leagues: cur.length - bad - still, clubs: club.size, up: [...club.values()].filter(c => c.nb - c.base >= MIN_GAIN).length, cand: good.length, ref: ref ? last - ref : 0, max: CHEAP, top, cheap}));
   writeFileSync(join(OUT, 'standings.json'), JSON.stringify(st));
   say(`Classifiche lette: ${cur.length - bad} (non riuscite ${bad}, ferme ${still}) · club: ${club.size} · regola entro 1 punto: ${(ok / tot * 100).toFixed(1)}%`);
   say(`Candidati: ${cand.length}, schede lette ${read} (${lost} non riuscite), validi ${good.length} · scelti: ${top.map(x => x.id + ' ' + x.name + ' ' + x.ovr + '→' + x.est).join(', ') || 'nessuno'}`);

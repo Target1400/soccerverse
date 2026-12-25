@@ -49,7 +49,7 @@ jobs:
           MAX: '900'                  # il resto delle richieste serve alla scelta dei 5 da tenere d'occhio
           ACCOUNT: 'Ichithekiller'   # i suoi giocatori hanno la precedenza
 
-      - name: Scegli i 5 da tenere d'occhio
+      - name: Scegli i giocatori da tenere d'occhio (una volta a settimana)
         if: steps.prima.outputs.leggi == 'si'
         continue-on-error: true      # se qualcosa non va, le proiezioni si pubblicano lo stesso
         timeout-minutes: 25
