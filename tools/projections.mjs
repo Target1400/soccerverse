@@ -1,8 +1,13 @@
 // Aggiorna le proiezioni dei rating da SoccerRatings per l'Assistente tattico Soccerverse.
 // Gira in GitHub Actions: legge il file precedente, sceglie i giocatori da aggiornare e scrive il nuovo file.
 // Uso: node tools/projections.mjs <cartella precedente> <cartella nuova>
-// Scrive projections.json (overall previsto di ogni giocatore) e details/NN.json (dettagli, 100 file divisi per id % 100).
-import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync} from 'node:fs';
+// Ogni esecuzione ha un numero massimo di richieste, usate in quest'ordine:
+//  1. elenco completo di SoccerRatings, 100 giocatori per richiesta (un giro intero al giorno, diviso su più esecuzioni se serve)
+//  2. schede singole con le abilità (pulsante "i" del sito)
+// Scrive projections.json (overall previsto), details/NN.json (schede, 100 file divisi per id % 100), pool.gz (club, minuti e ruolo
+// di tutti), minutes/<giorno>.gz (minuti alla fine di un giro, per vedere chi gioca di più) e state.json (pagine ancora da leggere).
+import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, readdirSync} from 'node:fs';
+import {gzipSync, gunzipSync} from 'node:zlib';
 import {join} from 'node:path';
 
 const [, , PREVDIR = 'prev', OUTDIR = 'out'] = process.argv;
@@ -18,6 +23,8 @@ const MAX_WAITS = +(process.env.MAX_WAITS || 3);   // dopo tante attese di fila 
 const MARKET_DAYS = +(process.env.MARKET_DAYS || 7); // i giocatori in vendita si aggiornano almeno ogni N giorni
 const OLD_DAYS = +(process.env.OLD_DAYS || 14);      // i giocatori già letti e non in vendita si rileggono dopo N giorni...
 const OLD_MAX = +(process.env.OLD_MAX || 150);       // ...ma al massimo tanti per giro
+const LIST_DAYS = +(process.env.LIST_DAYS || 1);      // l'elenco completo ricomincia dopo N giorni
+const PP = 100;                                      // giocatori per pagina dell'elenco (massimo di SoccerRatings)
 const ACCOUNT = (process.env.ACCOUNT || '').trim();  // account con la precedenza: suoi assistiti, influenze e rosa del club allenato
 const UA = {'User-Agent': 'SoccerverseTacticalAssistant/1.0 (+https://target1400.github.io/soccerverse/)', 'Accept': 'application/json'};
 const today = Math.floor(Date.now() / 86400000);
@@ -55,7 +62,7 @@ function save(dir, m) {
   mkdirSync(dir, {recursive: true});
   writeFileSync(join(dir, 'projections.json'), JSON.stringify({v: 1, src: 'SoccerRatings.org', u: Date.now(), base: today, n: ids.length, d: parts.join(';')}));
 }
-// Dettagli: id -> [rating base, minuti, ruolo, [attuale gk,tk,ps,sh], [proiezione gk,tk,ps,sh], [[club, paese-divisione, minuti, rating base], ...]]
+// Dettagli: id -> [rating base, minuti, ruolo, [attuale gk,tk,ps,sh], [proiezione gk,tk,ps,sh], [[club, paese-divisione, minuti, rating base], ...], giorno di lettura, overall previsto quel giorno]
 function loadDetails(dir) {
   const m = new Map();
   for (let k = 0; k < SHARDS; k++) {
@@ -70,9 +77,27 @@ function saveDetails(dir, m) {
   for (const [id, v] of m) sh[id % SHARDS][id] = v;
   sh.forEach((o, k) => writeFileSync(join(dir, 'details', String(k).padStart(2, '0') + '.json'), JSON.stringify(o)));
 }
+// Elenco: id -> [proiezione, attuale, club, campionato, minuti, ruolo, 1 se senza dati di partita]
+function loadPool(dir) {
+  const m = new Map();
+  try { for (const r of gunzipSync(readFileSync(join(dir, 'pool.gz'))).toString().split('\n')) { if (!r) continue; const a = r.split(','); m.set(+a[0], [+a[1], +a[2], +a[3], +a[4], +a[5], a[6], +a[7]]); } } catch (e) {}
+  return m;
+}
+const gz = (f, t) => writeFileSync(f, gzipSync(t, {level: 9}));
+function savePool(dir, m) { gz(join(dir, 'pool.gz'), [...m.keys()].sort((a, b) => a - b).map(id => id + ',' + m.get(id).join(',')).join('\n')); }
+// Storico dei minuti: il giro appena finito più al massimo 5 giri precedenti, distanti almeno 3 giorni l'uno dall'altro
+function saveMinutes(prev, dir, m, done) {
+  const src = join(prev, 'minutes'), dst = join(dir, 'minutes'); mkdirSync(dst, {recursive: true});
+  const days = existsSync(src) ? readdirSync(src).map(f => parseInt(f)).filter(d => d > 0 && (!done || d < today)).sort((a, b) => a - b) : [];
+  const keep = []; days.forEach((d, i) => { if (!keep.length || d - keep.at(-1) >= 3 || (!done && i === days.length - 1)) keep.push(d); });
+  for (const d of keep.slice(done ? -5 : -6)) writeFileSync(join(dst, d + '.gz'), readFileSync(join(src, d + '.gz')));
+  if (done) gz(join(dst, today + '.gz'), [...m].filter(([, v]) => v[4] > 0).sort((a, b) => a[0] - b[0]).map(([id, v]) => id + ',' + v[2] + ',' + v[4]).join('\n'));
+}
 const skills = r => r ? [r.goalkeeping, r.tackling, r.passing, r.shooting].map(v => typeof v === 'number' ? v : null) : null;
 
-const data = load(join(PREVDIR, 'projections.json')), details = loadDetails(PREVDIR);
+const data = load(join(PREVDIR, 'projections.json')), details = loadDetails(PREVDIR), pool = loadPool(PREVDIR);
+for (const [id, v] of details) if (v.length < 8) { v[6] = data.get(id)?.[1] ?? 0; v[7] = data.get(id)?.[0] ?? 0; } // file del formato precedente
+let state = {}; try { state = JSON.parse(readFileSync(join(PREVDIR, 'state.json'), 'utf8')); } catch (e) {}
 console.log('Proiezioni già salvate:', data.size);
 
 const pack = await getJSON(PACK);
@@ -81,9 +106,77 @@ let listed = [];
 try { listed = ((await getJSON(SV + '/v1/transfer-market/listed-ids?scope=all'))?.playerIds || []).map(Number); } catch (e) { console.log('Mercato non disponibile:', e.message); }
 console.log('Giocatori nel gioco:', all.length, '· in vendita:', listed.length);
 
-const age = id => data.has(id) ? today - data.get(id)[1] : Infinity;
+// Ritmo comune a tutti i canali: una richiesta ogni 60/PER_MIN secondi. Un 429 mette in pausa tutti.
+let slot = 0, pauseUntil = 0, waits = 0, limited = 0;
+async function turn() {
+  for (;;) {
+    const now = Date.now(), t = Math.max(now, slot, pauseUntil);
+    slot = t + 60000 / PER_MIN;
+    await sleep(t - now);
+    if (Date.now() >= pauseUntil) return; // se nel frattempo è arrivato un 429, si rimette in coda
+  }
+}
+// Esegue le letture in parallelo, al ritmo comune; un 429 rimette in coda la lettura, troppi errori fermano tutto
+let stop = false, why = '', fail = 0, failRow = 0;
+async function run(todo, one) {
+  let k = 0;
+  await Promise.all(Array.from({length: PAR}, async () => {
+    while (!stop && k < todo.length) {
+      const it = todo[k++];
+      await turn();
+      if (stop) break;
+      const sent = Date.now();
+      try { await one(it); failRow = 0; waits = 0; }
+      catch (e) {
+        if (e.limit) {
+          limited++; todo.push(it);                    // si rilegge più tardi
+          if (sent < pauseUntil || stop) continue;     // stessa ondata di 429: pausa già decisa
+          const ms = e.after ? e.after * 1000 + 1000 : WAIT;
+          if (++waits > MAX_WAITS || ms > 10 * 60000) { stop = true; why = 'SoccerRatings ha chiesto di fermarsi (HTTP 429)'; console.log(why + ': riprendo al prossimo giro.'); }
+          else { pauseUntil = Date.now() + ms; console.log(`HTTP 429: aspetto ${Math.round(ms / 1000)} s e riprendo.`); }
+          continue;
+        }
+        fail++; failRow++;
+        if (failRow >= 25) { stop = true; why = 'troppi errori di fila: ' + e.message; console.log('Mi fermo,', why); }
+      }
+    }
+  }));
+}
+
+// 1. Elenco completo, a pagine
+let listOk = 0, listed100 = 0, pages = state.pages || 0;
+async function readPage(pg) {
+  const d = await getJSON(SR + `/api/players?per_page=${PP}&page=${pg}`);
+  if (!Array.isArray(d?.players) || d.per_page !== PP || !d.total_pages) throw new Error('elenco in un formato inatteso');
+  if (!d.players.length && pg <= d.total_pages) throw new Error('pagina vuota');
+  pages = d.total_pages;
+  for (const p of d.players) {
+    const id = +p.player_id, o = p.projected_rating; if (!id) continue;
+    data.set(id, [typeof o === 'number' && o > 0 ? o : 0, today]); listed100++;
+    pool.set(id, [o || 0, p.current_rating || 0, p.team_id || 0, p.league_id || 0, p.minutes || 0, String(p.position || '').replace(/\W/g, ''), p.nodata ? 1 : 0]);
+  }
+  listOk++;
+}
+let listDone = false;
+if (!state.left?.length && today - (state.start ?? 0) >= LIST_DAYS) {
+  await run([1], readPage);                                                                // la prima pagina dice quante sono
+  if (listOk) state = {start: today, pages, left: Array.from({length: pages - 1}, (_, i) => i + 2)};
+}
+if (state.left?.length) {
+  const left = new Set(state.left), first = state.left.slice(0, Math.max(0, MAX - listOk));
+  console.log('Elenco:', left.size, 'pagine da leggere, in questa esecuzione', first.length);
+  await run(first, async pg => { await readPage(pg); left.delete(pg); });
+  state.left = [...left].filter(pg => pg <= pages); state.pages = pages;
+  listDone = !state.left.length;
+}
+const room = stop ? 0 : Math.max(0, MAX - listOk - fail);
+console.log(`Elenco: ${listOk} pagine lette, ${listed100} giocatori. Restano ${room} richieste per le schede.`);
+
+// 2. Schede singole
+const age = id => details.has(id) ? today - details.get(id)[6] : Infinity;
+const noProj = id => data.get(id)?.[0] === 0;                                               // SoccerRatings non ha una proiezione: niente scheda
 const seen = new Set(), queue = [];
-const add = id => { if (!seen.has(id)) { seen.add(id); queue.push(id); } };
+const add = id => { if (!seen.has(id) && !noProj(id)) { seen.add(id); queue.push(id); } };
 const oldest = (a, b) => { const x = age(a), y = age(b); return x === y ? 0 : y - x; };     // mai letti, poi i più vecchi
 
 // Giocatori dell'account: dati pubblici del gioco
@@ -99,74 +192,49 @@ async function mine() {
   return [...new Set([...(ag || []).map(p => p.player_id), ...(sh || []).filter(b => b.share?.player != null && b.balance?.total > 0).map(b => b.share.player), ...(squad || []).map(p => p.player_id)].map(Number))];
 }
 const parts = [];
-const group = (name, ids) => { const n = queue.length; ids.forEach(add); parts.push(name + ' ' + (Math.min(queue.length, MAX) - Math.min(n, MAX))); };
+const group = (name, ids) => { const n = queue.length; ids.forEach(add); parts.push(name + ' ' + (Math.min(queue.length, room) - Math.min(n, room))); };
 
 if (ACCOUNT) try { group('tuoi', (await mine()).filter(id => age(id) >= MARKET_DAYS).sort(oldest)); } catch (e) { console.log('Account non letto:', e.message); }
 group('in vendita', listed.filter(id => age(id) >= MARKET_DAYS).sort(oldest));
 const inSale = new Set(listed);
-group('riletti', [...data.keys()].filter(id => !inSale.has(id) && age(id) >= OLD_DAYS).sort(oldest).slice(0, OLD_MAX));
+group('cambiati', [...details.keys()].filter(id => data.get(id)?.[0] > 0 && data.get(id)[0] !== details.get(id)[7]).sort(oldest)); // la proiezione non è più quella della scheda
+group('riletti', [...details.keys()].filter(id => !inSale.has(id) && age(id) >= OLD_DAYS).sort(oldest).slice(0, OLD_MAX));
 // Mai letti, dal più giovane al più vecchio: l'elenco arriva già ordinato e si legge solo quanto serve a riempire il giro
 const young = [];
 try {
-  for (let pg = 1, pages = 1; pg <= pages && queue.length + young.length < MAX; pg++) {
+  for (let pg = 1, pages = 1; pg <= pages && queue.length + young.length < room; pg++) {
     const d = await getJSON(SV + '/datacentre/players/detailed?per_page=1000&sort_by=dob&sort_order=desc&page=' + pg);
     pages = d?.total_pages || 0;
-    for (const p of d?.items || []) if (!p.retired && !data.has(p.player_id) && !seen.has(p.player_id)) young.push(p.player_id);
+    for (const p of d?.items || []) if (!p.retired && !details.has(p.player_id) && !noProj(p.player_id) && !seen.has(p.player_id)) young.push(p.player_id);
   }
 } catch (e) { console.log('Elenco per età non disponibile:', e.message); }
 group('giovani', young);
-group('altri', all.filter(id => !data.has(id)));
-[...data.keys()].sort(oldest).forEach(add);                                               // se avanza posto: i più vecchi
-console.log('In questo giro:', parts.join(', '));
-const todo = queue.slice(0, MAX);
-console.log('Da leggere in questa esecuzione:', todo.length);
+group('altri', all.filter(id => !details.has(id)));
+[...details.keys()].sort(oldest).forEach(add);                                               // se avanza posto: i più vecchi
+console.log('Schede di questo giro:', parts.join(', '));
+const todo = queue.slice(0, room);
+console.log('Schede da leggere:', todo.length);
 
-// Ritmo comune a tutti i canali: una richiesta ogni 60/PER_MIN secondi. Un 429 mette in pausa tutti.
-let slot = 0, pauseUntil = 0, waits = 0, limited = 0;
-async function turn() {
-  for (;;) {
-    const now = Date.now(), t = Math.max(now, slot, pauseUntil);
-    slot = t + 60000 / PER_MIN;
-    await sleep(t - now);
-    if (Date.now() >= pauseUntil) return; // se nel frattempo è arrivato un 429, si rimette in coda
-  }
-}
-let k = 0, ok = 0, none = 0, fail = 0, failRow = 0, stop = false, why = '';
-await Promise.all(Array.from({length: PAR}, async () => {
-  while (!stop && k < todo.length) {
-    const id = todo[k++];
-    await turn();
-    if (stop) break;
-    const sent = Date.now();
-    try {
-      const x = await getJSON(SR + '/api/player/' + id);
-      const o = x?.projected_rating?.overall;
-      if (typeof o === 'number' && o > 0) {
-        data.set(id, [o, today]); ok++;
-        const cl = Array.isArray(x.club_minutes) ? x.club_minutes.slice().sort((a, b) => (b.minutes || 0) - (a.minutes || 0)).slice(0, 4)
-          .map(c => [c.team_name || '', (c.country_id || '') + '-' + (c.division ?? ''), c.minutes || 0, c.base_rating ?? null]) : [];
-        details.set(id, [x.base_rating ?? null, x.total_minutes ?? 0, x.position || '', skills(x.current_rating), skills(x.projected_rating), cl]);
-      } else { data.set(id, [0, today]); details.delete(id); none++; }
-      failRow = 0; waits = 0;
-    } catch (e) {
-      if (e.limit) {
-        limited++; todo.push(id);                    // si rilegge più tardi
-        if (sent < pauseUntil || stop) continue;     // stessa ondata di 429: pausa già decisa
-        const ms = e.after ? e.after * 1000 + 1000 : WAIT;
-        if (++waits > MAX_WAITS || ms > 10 * 60000) { stop = true; why = 'SoccerRatings ha chiesto di fermarsi (HTTP 429)'; console.log(why + ': riprendo al prossimo giro.'); }
-        else { pauseUntil = Date.now() + ms; console.log(`HTTP 429 dopo ${ok + none} giocatori: aspetto ${Math.round(ms / 1000)} s e riprendo.`); }
-        continue;
-      }
-      fail++; failRow++;
-      if (failRow >= 25) { stop = true; why = 'troppi errori di fila: ' + e.message; console.log('Mi fermo,', why); }
-    }
-  }
-}));
-console.log(`Lette: ${ok} con proiezione, ${none} senza, ${fail} errori.`);
-save(OUTDIR, data); saveDetails(OUTDIR, details);
+let ok = 0, none = 0;
+await run(todo, async id => {
+  const x = await getJSON(SR + '/api/player/' + id);
+  const o = x?.projected_rating?.overall;
+  if (typeof o === 'number' && o > 0) {
+    data.set(id, [o, today]); ok++;
+    const cl = Array.isArray(x.club_minutes) ? x.club_minutes.slice().sort((a, b) => (b.minutes || 0) - (a.minutes || 0)).slice(0, 4)
+      .map(c => [c.team_name || '', (c.country_id || '') + '-' + (c.division ?? ''), c.minutes || 0, c.base_rating ?? null]) : [];
+    details.set(id, [x.base_rating ?? null, x.total_minutes ?? 0, x.position || '', skills(x.current_rating), skills(x.projected_rating), cl, today, o]);
+  } else { data.set(id, [0, today]); details.delete(id); none++; }
+});
+console.log(`Schede lette: ${ok} con proiezione, ${none} senza, ${fail} errori.`);
+save(OUTDIR, data); saveDetails(OUTDIR, details); savePool(OUTDIR, pool); saveMinutes(PREVDIR, OUTDIR, pool, listDone);
+writeFileSync(join(OUTDIR, 'state.json'), JSON.stringify(state));
 console.log('Salvate:', data.size, 'proiezioni e', details.size, 'schede in', OUTDIR);
-const inMarket = listed.filter(id => data.has(id)).length;
-const report = [`Letti in questo giro: **${ok + none}** su ${Math.min(MAX, queue.length)}`, `Scelti: ${parts.join(', ')}`, `Proiezioni salvate in tutto: **${data.size}**`, `Giocatori in vendita coperti: **${inMarket}** su ${listed.length}`, `Errori: ${fail} · risposte 429: ${limited}`, why ? `Fermato prima: ${why}` : 'Giro completato'];
+const has = [...data.values()].filter(v => v[0] > 0).length, inMarket = listed.filter(id => details.has(id)).length;
+const report = [`Proiezioni salvate: **${has}** su ${all.length} giocatori`,
+  `Elenco completo: ${listOk} pagine lette in questo giro` + (state.left?.length ? `, ne restano ${state.left.length} per il prossimo` : listDone ? ', giro intero finito' : ', già aggiornato oggi'),
+  `Schede "i" lette: **${ok + none}** (${parts.join(', ')})`, `Schede salvate in tutto: **${details.size}** · in vendita coperti: ${inMarket} su ${listed.length}`,
+  `Errori: ${fail} · risposte 429: ${limited}`, why ? `Fermato prima: ${why}` : 'Giro completato'];
 console.log(report.join('\n').replaceAll('**', ''));
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### Proiezioni\n' + report.map(x => '- ' + x).join('\n') + '\n');
-if (!ok && !none) process.exitCode = 1;
+if (!ok && !none && !listOk) process.exitCode = 1;
