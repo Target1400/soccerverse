@@ -49,6 +49,12 @@ jobs:
           MAX: '950'
           ACCOUNT: 'Ichithekiller'   # i suoi giocatori hanno la precedenza
 
+      - name: Scegli i 5 da tenere d'occhio
+        if: steps.prima.outputs.leggi == 'si'
+        continue-on-error: true      # se qualcosa non va, le proiezioni si pubblicano lo stesso
+        timeout-minutes: 25
+        run: node tools/watch.mjs prev out
+
       - name: Pubblica sul ramo data
         if: steps.prima.outputs.leggi == 'si'
         run: |
