@@ -137,7 +137,7 @@ try {
     const calc = g => Math.min(99, Math.max(...['goalkeeping', 'tackling', 'passing', 'shooting'].map(k => { const c = d.current_rating[k], q = d.projected_rating[k]; return typeof c === 'number' && typeof q === 'number' && q > 50 ? c + move(back(q - c) + g) : 0; })));
     x.est = calc(eff + other); const w = Math.max(.5, x.sd * share); x.lo = calc(eff + other - w); x.hi = calc(eff + other + w);
     if (x.hi - x.lo > 3) { x.lo = Math.max(x.lo, x.est - 2); x.hi = Math.min(x.hi, x.lo + 3); }                       // forbice di 3 punti al massimo, dalla parte prudente
-    x.here = here; x.all = all; x.eff = +eff.toFixed(1); x.proj = d.projected_rating.overall;
+    x.pn = [d.firstname, d.lastname].filter(Boolean).join(' ') || d.name || ''; x.here = here; x.all = all; x.eff = +eff.toFixed(1); x.proj = d.projected_rating.overall;
     const up = x.est - x.ovr, edge = x.est - x.proj; if (edge < MIN_EDGE || up < MIN_UP || (bg && here < 450)) continue;
     x.score = up + edge + x.extra; good.push(x);
   }
