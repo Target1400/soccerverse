@@ -1,0 +1,60 @@
+name: Proiezioni SoccerRatings
+
+on:
+  schedule:
+    # GitHub può ritardare o saltare gli avvii: si prova ogni 2 ore, ma si legge solo se sono passate almeno 3 ore dall'ultima volta
+    - cron: '37 */2 * * *'
+  workflow_dispatch:        # avvio a mano dalla scheda Actions (legge sempre)
+
+permissions:
+  contents: write
+
+concurrency:
+  group: proiezioni
+  cancel-in-progress: false
+
+jobs:
+  aggiorna:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Recupera i file precedenti
+        id: prima
+        run: |
+          mkdir -p prev
+          if [ -n "$(git ls-remote --heads origin data)" ]; then
+            git fetch --depth=1 origin data
+            git --work-tree=prev checkout FETCH_HEAD -- .
+            git reset -q
+          fi
+          ORE=$(node -e "try{console.log(Math.floor((Date.now()-JSON.parse(require('fs').readFileSync('prev/projections.json')).u)/36e5))}catch(e){console.log(999)}")
+          echo "Ultimo aggiornamento: $ORE ore fa"
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$ORE" -lt 3 ]; then
+            echo "leggi=no" >> "$GITHUB_OUTPUT"
+            echo "Saltato: ultimo aggiornamento $ORE ore fa" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "leggi=si" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Leggi le proiezioni
+        if: steps.prima.outputs.leggi == 'si'
+        run: node tools/projections.mjs prev out
+        env:
+          MAX: '950'
+          ACCOUNT: 'Ichithekiller'   # i suoi giocatori hanno la precedenza
+
+      - name: Pubblica sul ramo data
+        if: steps.prima.outputs.leggi == 'si'
+        run: |
+          cd out
+          git init -q
+          git checkout -q -b data
+          git add projections.json details
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm "Proiezioni $(date -u +%F)"
+          git push -qf "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data
