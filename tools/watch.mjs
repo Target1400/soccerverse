@@ -1,4 +1,4 @@
-// "Da tenere d'occhio": ogni giorno sceglie 5 giocatori che secondo i risultati reali di oggi potrebbero crescere più di quanto dice SoccerRatings.
+// "Da tenere d'occhio": ogni giorno sceglie 5 giocatori (più 3 economici) che secondo i risultati reali di oggi potrebbero crescere più di quanto dice SoccerRatings.
 // Uso: node tools/watch.mjs <cartella precedente> <cartella nuova>   (dopo projections.mjs, che scrive pool.gz e minutes/ nella cartella nuova)
 // Segnale 1, base in salita: SoccerRatings calcola il rating base di un club dall'ultima stagione finita; qui si stima dalla classifica in corso.
 // Segnale 2, minuti in crescita: minuti di oggi confrontati con quelli di un giro di almeno 6 giorni fa.
@@ -10,7 +10,8 @@ const [, , PREV = 'prev', OUT = 'out'] = process.argv;
 const BR = process.env.BR_BASE || 'https://baseratings.soccerratings.org';
 const SV = process.env.SV_BASE || 'https://play.soccerverse.com';
 const SR = process.env.SR_BASE || 'https://soccerratings.org';
-const READ = +(process.env.READ || 100);          // schede singole lette per i migliori candidati
+const READ = +(process.env.READ || 40), READ_CHEAP = +(process.env.READ_CHEAP || 60); // schede singole lette per i migliori candidati delle due liste
+const CHEAP = +(process.env.CHEAP || .03);         // prezzo massimo per influenza degli economici, in SVC
 const PER_MIN = +(process.env.PER_MIN || 90);
 const UA = {'User-Agent': 'SoccerverseTacticalAssistant/1.0 (+https://target1400.github.io/soccerverse/)'};
 const today = Math.floor(Date.now() / 86400000), sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -25,7 +26,7 @@ const K = 10; // partite "medie" aggiunte alla classifica: con poche giornate i 
 const old = json(join(PREV, 'watch.json')), state = json(join(OUT, 'state.json')) || {};
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, "\n### Da tenere d'occhio\n");
 const keepOld = why => { for (const f of ['watch.json', 'standings.json']) if (existsSync(join(PREV, f))) copyFileSync(join(PREV, f), join(OUT, f)); say(why); process.exit(0); };
-if (old && old.day >= today) keepOld('Già aggiornato oggi.');
+if (old && old.day >= today && Array.isArray(old.cheap)) keepOld('Già aggiornato oggi.');
 if (state.left?.length || !state.pages) keepOld("Aspetto che l'elenco completo dei giocatori sia finito.");
 
 let slot = 0;
@@ -127,9 +128,10 @@ try {
   cand.sort((a, b) => b.score - a.score || b.ovr - a.ovr || a.id - b.id);
   // Il rating finale è la media dei club degli ultimi 18 mesi, pesata sui minuti: la base nuova conta solo per i minuti giocati con questo club.
   // La quota si legge nella scheda del giocatore, partendo dai candidati migliori.
-  const good = []; let read = 0, lost = 0;
-  for (const x of cand.slice(0, READ)) {
-    if (good.length >= 25 && good.map(y => y.score).sort((a, b) => b - a)[14] >= x.score) break;   // gli altri non possono più superare i primi
+  let read = 0, lost = 0;
+  const refine = async (list, max) => { const good = [];
+  for (const x of list.slice(0, max)) {
+    if (good.length >= 12 && good.map(y => y.score).sort((a, b) => b - a)[9] >= x.score) break;   // gli altri non possono più superare i primi
     let d; try { d = await get(SR + '/api/player/' + x.id); } catch (e) { if (++lost > 10) break; continue; }
     read++; const cl = d?.club_minutes || [], all = cl.reduce((a, c) => a + (c.minutes || 0), 0), here = cl.filter(c => c.team_id === x.team).reduce((a, c) => a + (c.minutes || 0), 0);
     if (!all || !d.current_rating || !d.projected_rating || d.retired || d.free_agent) continue;
@@ -141,13 +143,19 @@ try {
     const up = x.est - x.ovr, edge = x.est - x.proj; if (edge < MIN_EDGE || up < MIN_UP || (bg && here < 450)) continue;
     x.score = up + edge + x.extra; good.push(x);
   }
-  good.sort((a, b) => b.score - a.score || b.ovr - a.ovr || a.id - b.id);
-  const top = [], nt = {}, nl = {}; let olds = 0;
-  for (const x of good) { if (top.length >= 5) break; if ((nt[x.team] || 0) >= 1 || (nl[x.lid] || 0) >= 2 || (x.age >= OLD && olds >= MAX_OLD)) continue; if (x.age >= OLD) olds++; nt[x.team] = 1; nl[x.lid] = (nl[x.lid] || 0) + 1; delete x.lid; delete x.extra; delete x.gain; x.score = +x.score.toFixed(2); top.push(x); }
-  const was = new Map((old?.top || []).map(x => [x.id, x.since || old.day])); for (const x of top) x.since = was.get(x.id) || today;
-  writeFileSync(join(OUT, 'watch.json'), JSON.stringify({v: 1, u: Date.now(), day: today, leagues: cur.length - bad - still, clubs: club.size, up: [...club.values()].filter(c => c.nb - c.base >= MIN_GAIN).length, cand: good.length, ref: ref ? last - ref : 0, top}));
+  return good.sort((a, b) => b.score - a.score || b.ovr - a.ovr || a.id - b.id); };
+  const good = await refine(cand, READ), top = [], nt = {}, nl = {}; let olds = 0;
+  for (const x of good) { if (top.length >= 5) break; if ((nt[x.team] || 0) >= 1 || (nl[x.lid] || 0) >= 2 || (x.age >= OLD && olds >= MAX_OLD)) continue; if (x.age >= OLD) olds++; nt[x.team] = 1; nl[x.lid] = (nl[x.lid] || 0) + 1; top.push(x); }
+  // Economici: stesse regole, influenza sotto CHEAP, chi non è già tra i migliori; 3 al massimo, uno per club e per campionato
+  const inTop = new Set(top.map(x => x.id)), known = good.filter(x => x.avg / 1e4 < CHEAP && !inTop.has(x.id)), done = new Set(cand.slice(0, READ).map(x => x.id));
+  const pool2 = [...known, ...await refine(cand.filter(x => x.avg / 1e4 < CHEAP && !inTop.has(x.id) && !known.includes(x) && !(x.all && done.has(x.id))), READ_CHEAP)].sort((a, b) => b.score - a.score || b.ovr - a.ovr || a.id - b.id), cheap = [], ct = {}, cl2 = {}; let co = 0;
+  for (const x of pool2) { if (cheap.length >= 3) break; if (ct[x.team] || cl2[x.lid] || (x.age >= OLD && co >= MAX_OLD)) continue; if (x.age >= OLD) co++; ct[x.team] = cl2[x.lid] = 1; cheap.push(x); }
+  for (const x of [...top, ...cheap]) { delete x.lid; delete x.extra; delete x.gain; x.score = +x.score.toFixed(2); }
+  const was = new Map([...(old?.top || []), ...(old?.cheap || [])].map(x => [x.id, x.since || old.day])); for (const x of [...top, ...cheap]) x.since = was.get(x.id) || today;
+  writeFileSync(join(OUT, 'watch.json'), JSON.stringify({v: 1, u: Date.now(), day: today, leagues: cur.length - bad - still, clubs: club.size, up: [...club.values()].filter(c => c.nb - c.base >= MIN_GAIN).length, cand: good.length, ref: ref ? last - ref : 0, max: CHEAP, top, cheap}));
   writeFileSync(join(OUT, 'standings.json'), JSON.stringify(st));
   say(`Classifiche lette: ${cur.length - bad} (non riuscite ${bad}, ferme ${still}) · club: ${club.size} · regola entro 1 punto: ${(ok / tot * 100).toFixed(1)}%`);
   say(`Candidati: ${cand.length}, schede lette ${read} (${lost} non riuscite), validi ${good.length} · scelti: ${top.map(x => x.id + ' ' + x.name + ' ' + x.ovr + '→' + x.est).join(', ') || 'nessuno'}`);
+  say(`Economici sotto ${CHEAP} SVC: ${cheap.map(x => x.id + ' ' + x.name + ' ' + x.ovr + '→' + x.est).join(', ') || 'nessuno'}`);
   say(ref ? `Minuti confrontati con ${last - ref} giorni fa` : 'Minuti: serve almeno una settimana di storico');
 } catch (e) { console.error(e); keepOld('Non aggiornato, resta la lista precedente: ' + e.message); }
