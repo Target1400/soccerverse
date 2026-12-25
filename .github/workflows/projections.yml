@@ -46,7 +46,7 @@ jobs:
         if: steps.prima.outputs.leggi == 'si'
         run: node tools/projections.mjs prev out
         env:
-          MAX: '950'
+          MAX: '900'                  # il resto delle richieste serve alla scelta dei 5 da tenere d'occhio
           ACCOUNT: 'Ichithekiller'   # i suoi giocatori hanno la precedenza
 
       - name: Scegli i 5 da tenere d'occhio

@@ -9,6 +9,8 @@ import {gunzipSync} from 'node:zlib';
 const [, , PREV = 'prev', OUT = 'out'] = process.argv;
 const BR = process.env.BR_BASE || 'https://baseratings.soccerratings.org';
 const SV = process.env.SV_BASE || 'https://play.soccerverse.com';
+const SR = process.env.SR_BASE || 'https://soccerratings.org';
+const READ = +(process.env.READ || 100);          // schede singole lette per i migliori candidati
 const PER_MIN = +(process.env.PER_MIN || 90);
 const UA = {'User-Agent': 'SoccerverseTacticalAssistant/1.0 (+https://target1400.github.io/soccerverse/)'};
 const today = Math.floor(Date.now() / 86400000), sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -101,8 +103,9 @@ try {
     pages = d.meta.total_pages; const F = d.meta.fields; for (const a of d.data) { const o = Object.fromEntries(F.map((f, i) => [f, a[i]])); mk.set(o.player_id, o); }
   }
 
-  // La proiezione si avvicina all'obiettivo (rating base + punti): fino a 5 punti tutto, oltre 5 metà del resto. Qui si fa il conto al contrario e poi con la base nuova.
-  const move = d => Math.sign(d) * (Math.abs(d) <= 5 ? Math.abs(d) : 5 + (Math.abs(d) - 5) / 2), back = m => Math.sign(m) * (Math.abs(m) <= 5 ? Math.abs(m) : 5 + (Math.abs(m) - 5) * 2);
+  // La proiezione di ogni abilità si avvicina all'obiettivo: fino a 5 punti tutto, oltre 5 metà del resto arrotondata per eccesso.
+  // Qui si fa il conto al contrario (con l'obiettivo più basso possibile) e poi con la base nuova.
+  const move = d => { d = Math.round(d); const x = Math.abs(d); return Math.sign(d) * (x <= 5 ? x : 5 + Math.ceil((x - 5) / 2)); }, back = m => Math.sign(m) * (Math.abs(m) <= 5 ? Math.abs(m) : 5 + (Math.abs(m) - 5) * 2 - 1);
   const PT = [[300, 4.5], [900, 6.2], [2500, 8.2], [Infinity, 12.4]], pts = m => PT.find(x => m < x[0])[1];   // punti medi sopra la base per fascia di minuti
   const cand = [];
   for (const [id, m] of mk) {
@@ -115,20 +118,36 @@ try {
       if (dm >= 150 * w / 2 && dm >= 150 && p.min < 2500 && pts(soon) > pts(p.min)) { sig.push(2); gain += (pts(soon) - pts(p.min)) / 2; } // metà della differenza media: stima prudente
     }
     if (!sig.length) continue;
-    const calc = g => Math.min(99, Math.round(ovr + move(back(p.proj - ovr) + g))), est = calc(gain); let lo = calc(gain - Math.max(1, c.sd)), hi = calc(gain + Math.max(1, c.sd)); if (hi - lo > 3) { lo = Math.max(lo, est - 2); hi = Math.min(hi, lo + 3); } // forbice di 3 punti al massimo, dalla parte prudente
-    const edge = est - p.proj, up = est - ovr;
+    const est = Math.min(99, ovr + move(back(p.proj - ovr) + gain)), edge = est - p.proj, up = est - ovr;   // caso migliore: tutti i minuti con questo club
     if (edge < MIN_EDGE || up < MIN_UP) continue;
     const score = up + edge + (sig.length > 1 ? 1 : 0) + young(m.player_age) + Math.min(1, p.min / 2500);
-    cand.push({id, score, ovr, proj: p.proj, est, lo, hi, pos: p.pos, age: m.player_age, min: p.min, dm: sig.includes(2) ? dm : 0, dd: sig.includes(2) ? last - ref : 0, sig, team: p.team, ...c,
+    cand.push({id, score, gain, extra: score - up - edge, ovr, proj: p.proj, est, pos: p.pos, age: m.player_age, min: p.min, dm: sig.includes(2) ? dm : 0, dd: sig.includes(2) ? last - ref : 0, sig, team: p.team, ...c,
       gc: m.club_id, buy: m.buyable, avg: m.avg_price, pay: m.payback});
   }
   cand.sort((a, b) => b.score - a.score || b.ovr - a.ovr || a.id - b.id);
+  // Il rating finale è la media dei club degli ultimi 18 mesi, pesata sui minuti: la base nuova conta solo per i minuti giocati con questo club.
+  // La quota si legge nella scheda del giocatore, partendo dai candidati migliori.
+  const good = []; let read = 0, lost = 0;
+  for (const x of cand.slice(0, READ)) {
+    if (good.length >= 25 && good.map(y => y.score).sort((a, b) => b - a)[14] >= x.score) break;   // gli altri non possono più superare i primi
+    let d; try { d = await get(SR + '/api/player/' + x.id); } catch (e) { if (++lost > 10) break; continue; }
+    read++; const cl = d?.club_minutes || [], all = cl.reduce((a, c) => a + (c.minutes || 0), 0), here = cl.filter(c => c.team_id === x.team).reduce((a, c) => a + (c.minutes || 0), 0);
+    if (!all || !d.current_rating || !d.projected_rating || d.retired || d.free_agent) continue;
+    const share = here / all, bg = x.sig.includes(1) ? x.nb - x.base : 0, eff = bg * share, other = x.gain - bg;
+    const calc = g => Math.min(99, Math.max(...['goalkeeping', 'tackling', 'passing', 'shooting'].map(k => { const c = d.current_rating[k], q = d.projected_rating[k]; return typeof c === 'number' && typeof q === 'number' && q > 50 ? c + move(back(q - c) + g) : 0; })));
+    x.est = calc(eff + other); const w = Math.max(.5, x.sd * share); x.lo = calc(eff + other - w); x.hi = calc(eff + other + w);
+    if (x.hi - x.lo > 3) { x.lo = Math.max(x.lo, x.est - 2); x.hi = Math.min(x.hi, x.lo + 3); }                       // forbice di 3 punti al massimo, dalla parte prudente
+    x.here = here; x.all = all; x.eff = +eff.toFixed(1); x.proj = d.projected_rating.overall;
+    const up = x.est - x.ovr, edge = x.est - x.proj; if (edge < MIN_EDGE || up < MIN_UP || (bg && here < 450)) continue;
+    x.score = up + edge + x.extra; good.push(x);
+  }
+  good.sort((a, b) => b.score - a.score || b.ovr - a.ovr || a.id - b.id);
   const top = [], nt = {}, nl = {}; let olds = 0;
-  for (const x of cand) { if (top.length >= 5) break; if ((nt[x.team] || 0) >= 1 || (nl[x.lid] || 0) >= 2 || (x.age >= OLD && olds >= MAX_OLD)) continue; if (x.age >= OLD) olds++; nt[x.team] = 1; nl[x.lid] = (nl[x.lid] || 0) + 1; delete x.lid; x.score = +x.score.toFixed(2); top.push(x); }
+  for (const x of good) { if (top.length >= 5) break; if ((nt[x.team] || 0) >= 1 || (nl[x.lid] || 0) >= 2 || (x.age >= OLD && olds >= MAX_OLD)) continue; if (x.age >= OLD) olds++; nt[x.team] = 1; nl[x.lid] = (nl[x.lid] || 0) + 1; delete x.lid; delete x.extra; delete x.gain; x.score = +x.score.toFixed(2); top.push(x); }
   const was = new Map((old?.top || []).map(x => [x.id, x.since || old.day])); for (const x of top) x.since = was.get(x.id) || today;
-  writeFileSync(join(OUT, 'watch.json'), JSON.stringify({v: 1, u: Date.now(), day: today, leagues: cur.length - bad - still, clubs: club.size, up: [...club.values()].filter(c => c.nb - c.base >= MIN_GAIN).length, cand: cand.length, ref: ref ? last - ref : 0, top}));
+  writeFileSync(join(OUT, 'watch.json'), JSON.stringify({v: 1, u: Date.now(), day: today, leagues: cur.length - bad - still, clubs: club.size, up: [...club.values()].filter(c => c.nb - c.base >= MIN_GAIN).length, cand: good.length, ref: ref ? last - ref : 0, top}));
   writeFileSync(join(OUT, 'standings.json'), JSON.stringify(st));
   say(`Classifiche lette: ${cur.length - bad} (non riuscite ${bad}, ferme ${still}) · club: ${club.size} · regola entro 1 punto: ${(ok / tot * 100).toFixed(1)}%`);
-  say(`Candidati: ${cand.length} · scelti: ${top.map(x => x.id + ' ' + x.name + ' ' + x.ovr + '→' + x.est).join(', ') || 'nessuno'}`);
+  say(`Candidati: ${cand.length}, schede lette ${read} (${lost} non riuscite), validi ${good.length} · scelti: ${top.map(x => x.id + ' ' + x.name + ' ' + x.ovr + '→' + x.est).join(', ') || 'nessuno'}`);
   say(ref ? `Minuti confrontati con ${last - ref} giorni fa` : 'Minuti: serve almeno una settimana di storico');
 } catch (e) { console.error(e); keepOld('Non aggiornato, resta la lista precedente: ' + e.message); }
