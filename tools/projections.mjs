@@ -77,10 +77,10 @@ function saveDetails(dir, m) {
   for (const [id, v] of m) sh[id % SHARDS][id] = v;
   sh.forEach((o, k) => writeFileSync(join(dir, 'details', String(k).padStart(2, '0') + '.json'), JSON.stringify(o)));
 }
-// Elenco: id -> [proiezione, attuale, club, campionato, minuti, ruolo, 1 se senza dati di partita]
+// Elenco: id -> [proiezione, attuale, club, campionato, minuti, ruolo, 1 se senza dati di partita, segni: 1 club solo ipotizzato, 2 club già confermato, 4 codice cambiato, 8 svincolato o ritirato]
 function loadPool(dir) {
   const m = new Map();
-  try { for (const r of gunzipSync(readFileSync(join(dir, 'pool.gz'))).toString().split('\n')) { if (!r) continue; const a = r.split(','); m.set(+a[0], [+a[1], +a[2], +a[3], +a[4], +a[5], a[6], +a[7]]); } } catch (e) {}
+  try { for (const r of gunzipSync(readFileSync(join(dir, 'pool.gz'))).toString().split('\n')) { if (!r) continue; const a = r.split(','); m.set(+a[0], [+a[1], +a[2], +a[3], +a[4], +a[5], a[6], +a[7], +a[8] || 0]); } } catch (e) {}
   return m;
 }
 const gz = (f, t) => writeFileSync(f, gzipSync(t, {level: 9}));
@@ -153,7 +153,8 @@ async function readPage(pg) {
   for (const p of d.players) {
     const id = +p.player_id, o = p.projected_rating; if (!id) continue;
     data.set(id, [typeof o === 'number' && o > 0 ? o : 0, today]); listed100++;
-    pool.set(id, [o || 0, p.current_rating || 0, p.team_id || 0, p.league_id || 0, p.minutes || 0, String(p.position || '').replace(/\W/g, ''), p.nodata ? 1 : 0]);
+    pool.set(id, [o || 0, p.current_rating || 0, p.team_id || 0, p.league_id || 0, p.minutes || 0, String(p.position || '').replace(/\W/g, ''), p.nodata ? 1 : 0,
+      (p.club_fallback ? 1 : 0) | (p.real_life_club?.status === 'confirmed' ? 2 : 0) | (p.id_link?.includes('changed') ? 4 : 0) | (p.free_agent || p.retired ? 8 : 0)]);
   }
   listOk++;
 }

@@ -55,6 +55,12 @@ jobs:
         timeout-minutes: 25
         run: node tools/watch.mjs prev out
 
+      - name: Prepara i nomi da controllare per le scommesse (una volta a settimana)
+        if: steps.prima.outputs.leggi == 'si'
+        continue-on-error: true
+        timeout-minutes: 15
+        run: node tools/bets.mjs prev out
+
       - name: Pubblica sul ramo data
         if: steps.prima.outputs.leggi == 'si'
         run: |
