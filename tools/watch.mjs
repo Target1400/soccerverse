@@ -148,13 +148,15 @@ try {
   return good.sort((a, b) => b.score - a.score || b.ovr - a.ovr || a.id - b.id); };
   const good = await refine(cand, READ), top = [], nt = {}, nl = {}; let olds = 0;
   for (const x of good) { if (top.length >= 5) break; if ((nt[x.team] || 0) >= 1 || (nl[x.lid] || 0) >= 2 || (x.age >= OLD && olds >= MAX_OLD)) continue; if (x.age >= OLD) olds++; nt[x.team] = 1; nl[x.lid] = (nl[x.lid] || 0) + 1; top.push(x); }
+  const topR = good.filter(x => !top.includes(x)).slice(0, 5);   // riserve: entrano se il controllo sul web esclude un nome
   // Economici: stesse regole, influenza sotto CHEAP, chi non è già tra i migliori; 3 al massimo, uno per club e per campionato
   const inTop = new Set(top.map(x => x.id)), known = good.filter(x => x.avg / 1e4 < CHEAP && !inTop.has(x.id)), done = new Set(cand.slice(0, READ).map(x => x.id));
   const pool2 = [...known, ...await refine(cand.filter(x => x.avg / 1e4 < CHEAP && !inTop.has(x.id) && !known.includes(x) && !(x.all && done.has(x.id))), READ_CHEAP)].sort((a, b) => b.score - a.score || b.ovr - a.ovr || a.id - b.id), cheap = [], ct = {}, cl2 = {}; let co = 0;
   for (const x of pool2) { if (cheap.length >= 3) break; if (ct[x.team] || cl2[x.lid] || (x.age >= OLD && co >= MAX_OLD)) continue; if (x.age >= OLD) co++; ct[x.team] = cl2[x.lid] = 1; cheap.push(x); }
-  for (const x of [...top, ...cheap]) { delete x.lid; delete x.extra; delete x.gain; x.score = +x.score.toFixed(2); }
+  const cheapR = pool2.filter(x => !cheap.includes(x)).slice(0, 5);
+  for (const x of new Set([...top, ...cheap, ...topR, ...cheapR])) { delete x.lid; delete x.extra; delete x.gain; x.score = +x.score.toFixed(2); }
   const was = new Map([...(old?.top || []), ...(old?.cheap || [])].map(x => [x.id, x.since || old.day])); for (const x of [...top, ...cheap]) x.since = was.get(x.id) || today;
-  writeFileSync(join(OUT, 'watch.json'), JSON.stringify({v: 1, u: Date.now(), day: today, next: tuesday + 7, leagues: cur.length - bad - still, clubs: club.size, up: [...club.values()].filter(c => c.nb - c.base >= MIN_GAIN).length, cand: good.length, ref: ref ? last - ref : 0, max: CHEAP, top, cheap}));
+  writeFileSync(join(OUT, 'watch.json'), JSON.stringify({v: 1, u: Date.now(), day: today, next: tuesday + 7, leagues: cur.length - bad - still, clubs: club.size, up: [...club.values()].filter(c => c.nb - c.base >= MIN_GAIN).length, cand: good.length, ref: ref ? last - ref : 0, max: CHEAP, top, cheap, topR, cheapR}));
   writeFileSync(join(OUT, 'standings.json'), JSON.stringify(st));
   say(`Classifiche lette: ${cur.length - bad} (non riuscite ${bad}, ferme ${still}) · club: ${club.size} · regola entro 1 punto: ${(ok / tot * 100).toFixed(1)}%`);
   say(`Candidati: ${cand.length}, schede lette ${read} (${lost} non riuscite), validi ${good.length} · scelti: ${top.map(x => x.id + ' ' + x.name + ' ' + x.ovr + '→' + x.est).join(', ') || 'nessuno'}`);

@@ -1,0 +1,93 @@
+{
+ "v": 1,
+ "day": 20812,
+ "hide": [],
+ "ok": {},
+ "bets": [
+  {
+   "id": 361472,
+   "bet": 1,
+   "pn": "Thomas Waddingham",
+   "name": "Portsmouth",
+   "cc": "ENG",
+   "div": 2,
+   "pos": "FC",
+   "age": 21,
+   "ovr": 66,
+   "proj": 66,
+   "est": 72,
+   "lo": 70,
+   "hi": 73,
+   "min": 256,
+   "br": 62,
+   "mates": 27,
+   "avg": 300,
+   "buy": 39750,
+   "since": 20812,
+   "sig": [],
+   "proof": [
+    {
+     "it": "7 presenze, 163 minuti e 2 gol in campionato in questa stagione.",
+     "en": "7 appearances, 163 minutes and 2 goals in the league this season.",
+     "fr": "7 matchs, 163 minutes et 2 buts en championnat cette saison.",
+     "src": "footballlowdown.com",
+     "url": "https://footballlowdown.com/club-stats/portsmouth/thomas-waddingham/"
+    }
+   ],
+   "risk": [
+    {
+     "it": "Quattro infortuni e due operazioni in meno di due anni.",
+     "en": "Four injuries and two operations in less than two years.",
+     "fr": "Quatre blessures et deux opérations en moins de deux ans.",
+     "src": "football360.com.au",
+     "url": "https://football360.com.au/thomas-waddingham-portsmouth-goals-injury-comeback-championship/"
+    }
+   ]
+  },
+  {
+   "id": 346672,
+   "bet": 1,
+   "pn": "Imran Nazih",
+   "name": "NAC Breda",
+   "cc": "NLD",
+   "div": 1,
+   "pos": "RM",
+   "age": 20,
+   "ovr": 56,
+   "proj": 64,
+   "est": 66,
+   "lo": 64,
+   "hi": 67,
+   "min": 189,
+   "br": 65,
+   "mates": 19,
+   "avg": 76,
+   "buy": 49999,
+   "since": 20812,
+   "sig": [],
+   "proof": [
+    {
+     "it": "12 partite, 254 minuti e 1 gol tra campionato e coppa.",
+     "en": "12 matches, 254 minutes and 1 goal in league and cup.",
+     "fr": "12 matchs, 254 minutes et 1 but en championnat et coupe.",
+     "src": "flashscore.nl",
+     "url": "https://www.flashscore.nl/team/nac/nLNrHc14/"
+    },
+    {
+     "it": "È entrato anche nell’ultima partita del 2026, il 18 dicembre.",
+     "en": "He also came on in the last match of 2026, on 18 December.",
+     "fr": "Il est aussi entré lors du dernier match de 2026, le 18 décembre.",
+     "src": "nac.nl",
+     "url": "https://www.nac.nl/nieuws/nac-als-nummer-twee-aan-de-kerstdis"
+    }
+   ],
+   "risk": [
+    {
+     "it": "Per ora entra spesso dalla panchina.",
+     "en": "For now he often comes off the bench.",
+     "fr": "Pour l’instant il entre souvent en cours de match."
+    }
+   ]
+  }
+ ]
+}
