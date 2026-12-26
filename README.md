@@ -1,3 +1,5 @@
 # ITK VERSE
 
-Accesso riservato con codice personale.
+Il sito è su https://itkverse.github.io (accesso con codice personale).
+
+Qui restano i programmi e i dati delle proiezioni automatiche.
