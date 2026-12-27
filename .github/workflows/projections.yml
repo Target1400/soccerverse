@@ -61,6 +61,12 @@ jobs:
         timeout-minutes: 15
         run: node tools/bets.mjs prev out
 
+      - name: Calcola il mercato dei club (una volta al giorno)
+        if: steps.prima.outputs.leggi == 'si'
+        continue-on-error: true
+        timeout-minutes: 12
+        run: node tools/club.mjs prev out
+
       - name: Pubblica sul ramo data
         if: steps.prima.outputs.leggi == 'si'
         run: |
