@@ -67,6 +67,12 @@ jobs:
         timeout-minutes: 12
         run: node tools/club.mjs prev out
 
+      - name: Prepara l'elenco di tutti i giocatori (una volta al giorno)
+        if: steps.prima.outputs.leggi == 'si'
+        continue-on-error: true
+        timeout-minutes: 15
+        run: node tools/players.mjs prev out
+
       - name: Pubblica sul ramo data
         if: steps.prima.outputs.leggi == 'si'
         run: |
