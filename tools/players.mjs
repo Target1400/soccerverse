@@ -17,7 +17,7 @@ mkdirSync(OUT, {recursive: true});
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, '\n### Tutti i giocatori\n');
 const FILES = ['players.bin', 'players-day.json'];
 const keep = why => { for (const f of FILES) if (existsSync(join(PREV, f))) copyFileSync(join(PREV, f), join(OUT, f)); say(why); process.exit(0); };
-try { if (JSON.parse(readFileSync(join(PREV, 'players-day.json'), 'utf8')).day === today && existsSync(join(PREV, 'players.bin')) && !process.env.FORCE) keep('Già calcolato oggi.'); } catch (e) {}
+try { if (JSON.parse(readFileSync(join(PREV, 'players-day.json'), 'utf8')).day === today && JSON.parse(readFileSync(join(PREV, 'players-day.json'), 'utf8')).f === 2 && existsSync(join(PREV, 'players.bin')) && !process.env.FORCE) keep('Già calcolato oggi.'); } catch (e) {}
 
 async function call(path, body) {
   for (let k = 1; ; k++) {
@@ -73,12 +73,13 @@ try {
     try { for (const r of await call('/v1/gsp', b.map(p => ({jsonrpc: '2.0', method: 'get_comp_player_data', params: {player_id: p.player_id}, id: p.player_id})))) if (r.result) ST.set(r.id, r.result.data?.leagues); else bad++; } catch (e) { bad += b.length; }
   });
   if (bad > todo.length * .03) keep('Troppe statistiche senza risposta (' + bad + '): resta il file di prima.');
-  // colonne: differenza di id, overall, ruoli, club, nascita (giorni), contratto, stipendio, valore, ultimo prezzo, agente, rendimento reale e medio (SVC per influenza)
-  const F = ['d', 'r', 'm', 'c', 'b', 'k', 'w', 'v', 'l', 'a', 'e', 'x'], c = Object.fromEntries(F.map(f => [f, []])), n4 = x => +x.toPrecision(4), ag = new Map([['', 0]]); let prev = 0;
+  // colonne: differenza di id, overall, ruoli, club, nascita (giorni), contratto, stipendio, valore, ultimo prezzo, agente, rendimento reale e medio (SVC per influenza), ruolo principale (indice)
+  const F = ['d', 'r', 'm', 'c', 'b', 'k', 'w', 'v', 'l', 'a', 'e', 'x', 'p'], c = Object.fromEntries(F.map(f => [f, []])), n4 = x => +x.toPrecision(4), ag = new Map([['', 0]]); let prev = 0;
   for (const p of P) {
     const cl = C.get(p.club_id), lg = cl ? LG.get(cl.league_id) : null, st = stats(ST.get(p.player_id), lg), an = p.agent_name || '';
     if (!ag.has(an)) ag.set(an, ag.size);
     c.d.push(p.player_id - prev); prev = p.player_id; c.r.push(p.rating); c.m.push((p.position || 0) | (p.multi_position || 0)); c.c.push(p.club_id || 0); c.b.push(Math.round(p.dob / 86400)); c.k.push(p.contract || 0);
+    c.p.push(p.position ? 31 - Math.clz32(p.position & -p.position) : -1);
     c.w.push(Math.round((p.wages || 0) / 1e4)); c.v.push(n4((p.value || 0) / 1e4)); c.l.push(p.last_price || 0); c.a.push(ag.get(an));
     c.x.push(n4(earnPerInf(p, cl, lg, prm) * 1e6)); c.e.push(st ? n4(earnPerInf(p, cl, lg, prm, st) * 1e6) : -1);
   }
@@ -86,6 +87,6 @@ try {
   const pub = await S.importKey('spki', Buffer.from(PUB, 'base64'), {name: 'RSA-OAEP', hash: 'SHA-256'}, false, ['encrypt']);
   const k = wc.getRandomValues(new Uint8Array(32)), iv = wc.getRandomValues(new Uint8Array(12)), aes = await S.importKey('raw', k, 'AES-GCM', false, ['encrypt']);
   writeFileSync(join(OUT, 'players.bin'), Buffer.concat([await S.encrypt({name: 'RSA-OAEP'}, pub, k), iv, await S.encrypt({name: 'AES-GCM', iv}, aes, raw)].map(x => Buffer.from(x))));
-  writeFileSync(join(OUT, 'players-day.json'), JSON.stringify({day: today}));
+  writeFileSync(join(OUT, 'players-day.json'), JSON.stringify({day: today, f: 2}));
   say(P.length + ' giocatori, ' + ST.size + ' con statistiche lette (senza risposta: ' + bad + '), file di ' + Math.round(statSync(join(OUT, 'players.bin')).size / 1024) + ' KB.');
 } catch (e) { keep('Non riuscito (' + e.message + '): resta il file di prima.'); }

@@ -77,14 +77,22 @@ function saveDetails(dir, m) {
   for (const [id, v] of m) sh[id % SHARDS][id] = v;
   sh.forEach((o, k) => writeFileSync(join(dir, 'details', String(k).padStart(2, '0') + '.json'), JSON.stringify(o)));
 }
-// Elenco: id -> [proiezione, attuale, club, campionato, minuti, ruolo, 1 se senza dati di partita, segni: 1 club solo ipotizzato, 2 club già confermato, 4 codice cambiato, 8 svincolato o ritirato]
+// Elenco: id -> [proiezione, attuale, club, campionato, minuti, ruolo, 1 se senza dati di partita, segni: 1 club solo ipotizzato, 2 club già confermato, 4 codice cambiato, 8 svincolato o ritirato, tutti i ruoli come maschera (0 = non ancora letti)]
 function loadPool(dir) {
   const m = new Map();
-  try { for (const r of gunzipSync(readFileSync(join(dir, 'pool.gz'))).toString().split('\n')) { if (!r) continue; const a = r.split(','); m.set(+a[0], [+a[1], +a[2], +a[3], +a[4], +a[5], a[6], +a[7], +a[8] || 0]); } } catch (e) {}
+  try { for (const r of gunzipSync(readFileSync(join(dir, 'pool.gz'))).toString().split('\n')) { if (!r) continue; const a = r.split(','); m.set(+a[0], [+a[1], +a[2], +a[3], +a[4], +a[5], a[6], +a[7], +a[8] || 0, +a[9] || 0]); } } catch (e) {}
   return m;
 }
 const gz = (f, t) => writeFileSync(f, gzipSync(t, {level: 9}));
 function savePool(dir, m) { gz(join(dir, 'pool.gz'), [...m.keys()].sort((a, b) => a - b).map(id => id + ',' + m.get(id).join(',')).join('\n')); }
+// Ruoli secondo SoccerRatings, per il confronto con quelli del gioco: differenza di id (vuota se 1), ruolo principale (lettera A-P), tutti i ruoli in base 36 (vuoto se non ancora letti)
+const RB = ['GK', 'LB', 'CB', 'RB', 'DML', 'DMC', 'DMR', 'LM', 'CM', 'RM', 'AML', 'AMC', 'AMR', 'FL', 'FC', 'FR'];
+const mask = l => (Array.isArray(l) ? l : []).reduce((m, x) => { const i = RB.indexOf(x === 'AM' ? 'AMC' : x); return i < 0 ? m : m | 1 << i; }, 0);
+function saveRoles(dir, m) {
+  let prev = 0; const o = [];
+  for (const id of [...m.keys()].sort((a, b) => a - b)) { const v = m.get(id), i = RB.indexOf(v[5] === 'AM' ? 'AMC' : v[5]); if (i < 0) continue; o.push((id - prev === 1 ? '' : id - prev) + String.fromCharCode(65 + i) + (v[8] ? v[8].toString(36) : '')); prev = id; }
+  writeFileSync(join(dir, 'roles.json'), JSON.stringify({v: 1, u: Date.now(), d: o.join(';')}));
+}
 // Storico dei minuti: il giro appena finito più al massimo 5 giri precedenti, distanti almeno 3 giorni l'uno dall'altro
 function saveMinutes(prev, dir, m, done) {
   const src = join(prev, 'minutes'), dst = join(dir, 'minutes'); mkdirSync(dst, {recursive: true});
@@ -154,14 +162,15 @@ async function readPage(pg) {
     const id = +p.player_id, o = p.projected_rating; if (!id) continue;
     data.set(id, [typeof o === 'number' && o > 0 ? o : 0, today]); listed100++;
     pool.set(id, [o || 0, p.current_rating || 0, p.team_id || 0, p.league_id || 0, p.minutes || 0, String(p.position || '').replace(/\W/g, ''), p.nodata ? 1 : 0,
-      (p.club_fallback ? 1 : 0) | (p.real_life_club?.status === 'confirmed' ? 2 : 0) | (p.id_link?.includes('changed') ? 4 : 0) | (p.free_agent || p.retired ? 8 : 0)]);
+      (p.club_fallback ? 1 : 0) | (p.real_life_club?.status === 'confirmed' ? 2 : 0) | (p.id_link?.includes('changed') ? 4 : 0) | (p.free_agent || p.retired ? 8 : 0), mask(p.multi_positions)]);
   }
   listOk++;
 }
 let listDone = false;
+if (!state.r) state = {...state, left: [], start: 0};                                        // una volta sola: rilegge l'elenco per avere tutti i ruoli
 if (!state.left?.length && today - (state.start ?? 0) >= LIST_DAYS) {
   await run([1], readPage);                                                                // la prima pagina dice quante sono
-  if (listOk) state = {start: today, pages, left: Array.from({length: pages - 1}, (_, i) => i + 2)};
+  if (listOk) state = {r: 1, start: today, pages, left: Array.from({length: pages - 1}, (_, i) => i + 2)};
 }
 if (state.left?.length) {
   const left = new Set(state.left), first = state.left.slice(0, Math.max(0, MAX - listOk));
@@ -228,7 +237,7 @@ await run(todo, async id => {
   } else { data.set(id, [0, today]); details.delete(id); none++; }
 });
 console.log(`Schede lette: ${ok} con proiezione, ${none} senza, ${fail} errori.`);
-save(OUTDIR, data); saveDetails(OUTDIR, details); savePool(OUTDIR, pool); saveMinutes(PREVDIR, OUTDIR, pool, listDone);
+save(OUTDIR, data); saveDetails(OUTDIR, details); savePool(OUTDIR, pool); saveRoles(OUTDIR, pool); saveMinutes(PREVDIR, OUTDIR, pool, listDone);
 writeFileSync(join(OUTDIR, 'state.json'), JSON.stringify(state));
 console.log('Salvate:', data.size, 'proiezioni e', details.size, 'schede in', OUTDIR);
 const has = [...data.values()].filter(v => v[0] > 0).length, inMarket = listed.filter(id => details.has(id)).length;
