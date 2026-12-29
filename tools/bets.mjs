@@ -7,20 +7,23 @@
 import {readFileSync, writeFileSync, appendFileSync, copyFileSync, existsSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {gunzipSync} from 'node:zlib';
+import {cifra} from './cifra.mjs';
 const [, , PREV = 'prev', OUT = 'out'] = process.argv;
 const SV = process.env.SV_BASE || 'https://play.soccerverse.com', PACK = process.env.PACK_URL || 'https://downloads.soccerverse.com/svpack/packv2/default.json', BR = process.env.BR_BASE || 'https://baseratings.soccerratings.org';
-const MAX_AGE = 23, MIN_OVR = 55, MIN_BUY = 500, MATES = 8, MIN_EDGE = 2, MIN_UP = 3, N = {A: 40, B: 40, C: 15}, FILE = 'candidati.json';
+const MAX_AGE = 23, MIN_OVR = 55, MIN_BUY = 500, MATES = 8, MIN_EDGE = 2, MIN_UP = 3, N = {A: 40, B: 40, C: 15}, FILES = ['candidati.bin', 'candidati-day.json'];   // elenco cifrato e, in chiaro, solo il giorno
 const today = Math.floor(Date.now() / 86400000), monday = today - (today + 4 - 1 + 7) % 7, sleep = ms => new Promise(r => setTimeout(r, ms));
 const say = t => { console.log(t); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, '- ' + t + '\n'); };
 const json = f => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch (e) { return null; } }, gz = f => gunzipSync(readFileSync(f)).toString().split('\n').filter(Boolean).map(r => r.split(','));
-const keep = why => { if (existsSync(join(PREV, FILE))) copyFileSync(join(PREV, FILE), join(OUT, FILE)); say('Scommesse: ' + why); process.exit(0); };
+const chiaro = json(join(PREV, 'candidati.json'));   // formato vecchio, in chiaro
+const keep = async why => { if (chiaro && !existsSync(join(PREV, FILES[0]))) { writeFileSync(join(OUT, FILES[0]), await cifra(chiaro)); writeFileSync(join(OUT, FILES[1]), JSON.stringify({day: chiaro.day})); }
+  for (const f of FILES) if (existsSync(join(PREV, f))) copyFileSync(join(PREV, f), join(OUT, f)); say('Scommesse: ' + why); process.exit(0); };
 const get = async (url, text) => { for (let k = 1; ; k++) try { const r = await fetch(url, {signal: AbortSignal.timeout(60000), headers: {'User-Agent': 'SoccerverseTacticalAssistant/1.0'}}); if (!r.ok) throw new Error('HTTP ' + r.status); return text ? await r.text() : await r.json(); } catch (e) { if (k >= 3) throw e; await sleep(2000 * k); } };
 const med = v => { v.sort((a, b) => a - b); return v[v.length >> 1]; };
 const move = d => { d = Math.round(d); const x = Math.abs(d); return Math.sign(d) * (x <= 5 ? x : 5 + Math.ceil((x - 5) / 2)); }, back = m => Math.sign(m) * (Math.abs(m) <= 5 ? Math.abs(m) : 5 + (Math.abs(m) - 5) * 2 - 1);
 
-const old = json(join(PREV, FILE)), state = json(join(OUT, 'state.json')) || {};
-if (old && old.day >= monday && !process.env.FORCE) keep('nomi della settimana già pronti.');
-if (state.left?.length || !state.pages) keep("aspetto che l'elenco completo sia finito.");
+const old = json(join(PREV, FILES[1])) || chiaro, state = json(join(OUT, 'state.json')) || {};
+if (old && old.day >= monday && !process.env.FORCE) await keep('nomi della settimana già pronti.');
+if (state.left?.length || !state.pages) await keep("aspetto che l'elenco completo sia finito.");
 try {
   // Rating base, campionato e divisione di ogni club (le colonne si leggono dalla fine: i nomi possono contenere virgole)
   const T = new Map(); for (const r of (await get(BR + '/api/export/base-ratings', true)).replace(/^\uFEFF/, '').trim().split(/\r?\n/).slice(1)) {
@@ -52,6 +55,6 @@ try {
     }
   }
   const out = {}, tot = {}; for (const k in L) { L[k].sort((a, b) => b.score - a.score || a.id - b.id); tot[k] = L[k].length; out[k] = L[k].slice(0, N[k]).map(x => ({...x, score: +x.score.toFixed(1)})); }
-  writeFileSync(join(OUT, FILE), JSON.stringify({v: 2, u: Date.now(), day: today, ref: ref ? last - ref : 0, tot, ...out}));
+  writeFileSync(join(OUT, FILES[0]), await cifra({v: 2, u: Date.now(), day: today, ref: ref ? last - ref : 0, tot, ...out})); writeFileSync(join(OUT, FILES[1]), JSON.stringify({day: today}));
   say(`Scommesse, nomi da controllare: ${tot.A} giovani che accumulano minuti, ${tot.B} valutati solo su club ed età, ${tot.C} con club forse sbagliato`);
-} catch (e) { console.error(e); keep('nomi non aggiornati: ' + e.message); }
+} catch (e) { console.error(e); await keep('nomi non aggiornati: ' + e.message); }
