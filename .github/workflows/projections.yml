@@ -42,11 +42,17 @@ jobs:
             echo "leggi=si" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Leggi i nuovi giocatori annunciati (una volta al giorno)
+        if: steps.prima.outputs.leggi == 'si'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: node tools/newplayers.mjs prev out
+
       - name: Leggi le proiezioni
         if: steps.prima.outputs.leggi == 'si'
         run: node tools/projections.mjs prev out
         env:
-          MAX: '900'                  # il resto delle richieste serve alla scelta dei 5 da tenere d'occhio
+          MAX: '870'                  # il resto delle richieste serve alla scelta dei 5 da tenere d'occhio
           ACCOUNT: 'Ichithekiller'   # i suoi giocatori hanno la precedenza
 
       - name: Scegli i giocatori da tenere d'occhio (una volta a settimana)
