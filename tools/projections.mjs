@@ -112,7 +112,7 @@ function saveStats(dir, m, day) {
   for (const [id, v] of m) {
     if (!(v[4] > 0) || v[9] == null) continue;
     const g = G.get(v[3] + (LINE[v[5]] || 'C')), full = v[3] && g.n >= g.m.length * .9;
-    T[id % SHARDS][id] = [v[4], v[9], v[10], full && g.m.length >= MINQ ? below(g.m, v[4]) : null, full && v[5] !== 'GK' && v[4] >= MINR && g.r.length >= MINQ && v[9] + v[10] > 0 ? below(g.r, (v[9] + v[10]) / v[4]) : null]; n++;
+    T[id % SHARDS][id] = [v[4], v[9], v[10], full && g.m.length >= MINQ ? below(g.m, v[4]) : null, full && v[5] !== 'GK' && v[4] >= MINR && g.r.length >= MINQ && v[9] + v[10] > 0 ? below(g.r, (v[9] + v[10]) / v[4]) : null, v[2] || 0]; n++;
   }
   mkdirSync(join(dir, 'stats'), {recursive: true});
   T.forEach((p, k) => writeFileSync(join(dir, 'stats', String(k).padStart(2, '0') + '.json'), JSON.stringify({v: 1, d: day || null, p})));
