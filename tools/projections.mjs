@@ -5,7 +5,7 @@
 //  1. elenco completo di SoccerRatings, 100 giocatori per richiesta (un giro intero al giorno, diviso su più esecuzioni se serve)
 //  2. schede singole con le abilità (pulsante "i" del sito)
 // Scrive projections.json (overall previsto), details/NN.json (schede, 100 file divisi per id % 100), pool.gz (club, minuti e ruolo
-// di tutti), minutes/<giorno>.gz (minuti alla fine di un giro, per vedere chi gioca di più) e state.json (pagine ancora da leggere).
+// di tutti, con gol e assist reali), stats/NN.json (statistiche reali degli ultimi 18 mesi, 100 file divisi per id % 100), minutes/<giorno>.gz (minuti alla fine di un giro, per vedere chi gioca di più) e state.json (pagine ancora da leggere).
 import {readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, readdirSync} from 'node:fs';
 import {gzipSync, gunzipSync} from 'node:zlib';
 import {join} from 'node:path';
@@ -62,7 +62,7 @@ function save(dir, m) {
   mkdirSync(dir, {recursive: true});
   writeFileSync(join(dir, 'projections.json'), JSON.stringify({v: 1, src: 'SoccerRatings.org', u: Date.now(), base: today, n: ids.length, d: parts.join(';')}));
 }
-// Dettagli: id -> [rating base, minuti, ruolo, [attuale gk,tk,ps,sh], [proiezione gk,tk,ps,sh], [[club, paese-divisione, minuti, rating base], ...], giorno di lettura, overall previsto quel giorno]
+// Dettagli: id -> [rating base, minuti, ruolo, [attuale gk,tk,ps,sh], [proiezione gk,tk,ps,sh], [[club, paese-divisione, minuti, rating base, gol, assist], ...], giorno di lettura, overall previsto quel giorno]
 function loadDetails(dir) {
   const m = new Map();
   for (let k = 0; k < SHARDS; k++) {
@@ -77,10 +77,10 @@ function saveDetails(dir, m) {
   for (const [id, v] of m) sh[id % SHARDS][id] = v;
   sh.forEach((o, k) => writeFileSync(join(dir, 'details', String(k).padStart(2, '0') + '.json'), JSON.stringify(o)));
 }
-// Elenco: id -> [proiezione, attuale, club, campionato, minuti, ruolo, 1 se senza dati di partita, segni: 1 club solo ipotizzato, 2 club già confermato, 4 codice cambiato, 8 svincolato o ritirato, tutti i ruoli come maschera (0 = non ancora letti)]
+// Elenco: id -> [proiezione, attuale, club, campionato, minuti, ruolo, 1 se senza dati di partita, segni: 1 club solo ipotizzato, 2 club già confermato, 4 codice cambiato, 8 svincolato o ritirato, tutti i ruoli come maschera (0 = non ancora letti), gol, assist (vuoti = non ancora letti)]
 function loadPool(dir) {
   const m = new Map();
-  try { for (const r of gunzipSync(readFileSync(join(dir, 'pool.gz'))).toString().split('\n')) { if (!r) continue; const a = r.split(','); m.set(+a[0], [+a[1], +a[2], +a[3], +a[4], +a[5], a[6], +a[7], +a[8] || 0, +a[9] || 0]); } } catch (e) {}
+  try { for (const r of gunzipSync(readFileSync(join(dir, 'pool.gz'))).toString().split('\n')) { if (!r) continue; const a = r.split(','); m.set(+a[0], [+a[1], +a[2], +a[3], +a[4], +a[5], a[6], +a[7], +a[8] || 0, +a[9] || 0, a[10] ? +a[10] : null, a[11] ? +a[11] : null]); } } catch (e) {}
   return m;
 }
 const gz = (f, t) => writeFileSync(f, gzipSync(t, {level: 9}));
@@ -100,6 +100,23 @@ function saveMinutes(prev, dir, m, done) {
   const keep = []; days.forEach((d, i) => { if (!keep.length || d - keep.at(-1) >= 3 || (!done && i === days.length - 1)) keep.push(d); });
   for (const d of keep.slice(done ? -5 : -6)) writeFileSync(join(dst, d + '.gz'), readFileSync(join(src, d + '.gz')));
   if (done) gz(join(dst, today + '.gz'), [...m].filter(([, v]) => v[4] > 0).sort((a, b) => a[0] - b[0]).map(([id, v]) => id + ',' + v[2] + ',' + v[4]).join('\n'));
+}
+// Statistiche reali: id -> [minuti, gol, assist, % di pari ruolo dello stesso campionato con meno minuti, % con meno gol e assist al minuto (solo da 300 minuti, mai per i portieri)]
+const LINE = {GK: 'P', LB: 'D', CB: 'D', RB: 'D', FL: 'A', FC: 'A', FR: 'A', AML: 'A', AMR: 'A'}, MINR = 300, MINQ = 20;
+function saveStats(dir, m, day) {
+  const G = new Map(), T = Array.from({length: SHARDS}, () => ({}));
+  for (const v of m.values()) if (v[4] > 0) { const k = v[3] + (LINE[v[5]] || 'C'); let g = G.get(k); if (!g) G.set(k, g = {m: [], r: [], n: 0}); g.m.push(v[4]); if (v[9] != null) { g.n++; if (v[4] >= MINR) g.r.push((v[9] + v[10]) / v[4]); } }
+  for (const g of G.values()) { g.m.sort((a, b) => a - b); g.r.sort((a, b) => a - b); }
+  const below = (l, x) => { let a = 0, b = l.length; while (a < b) { const c = a + b >> 1; if (l[c] < x) a = c + 1; else b = c; } return Math.floor(a * 100 / l.length); };
+  let n = 0;
+  for (const [id, v] of m) {
+    if (!(v[4] > 0) || v[9] == null) continue;
+    const g = G.get(v[3] + (LINE[v[5]] || 'C')), full = v[3] && g.n >= g.m.length * .9;
+    T[id % SHARDS][id] = [v[4], v[9], v[10], full && g.m.length >= MINQ ? below(g.m, v[4]) : null, full && v[5] !== 'GK' && v[4] >= MINR && g.r.length >= MINQ && v[9] + v[10] > 0 ? below(g.r, (v[9] + v[10]) / v[4]) : null]; n++;
+  }
+  mkdirSync(join(dir, 'stats'), {recursive: true});
+  T.forEach((p, k) => writeFileSync(join(dir, 'stats', String(k).padStart(2, '0') + '.json'), JSON.stringify({v: 1, d: day || null, p})));
+  return n;
 }
 const skills = r => r ? [r.goalkeeping, r.tackling, r.passing, r.shooting].map(v => typeof v === 'number' ? v : null) : null;
 
@@ -162,15 +179,16 @@ async function readPage(pg) {
     const id = +p.player_id, o = p.projected_rating; if (!id) continue;
     data.set(id, [typeof o === 'number' && o > 0 ? o : 0, today]); listed100++;
     pool.set(id, [o || 0, p.current_rating || 0, p.team_id || 0, p.league_id || 0, p.minutes || 0, String(p.position || '').replace(/\W/g, ''), p.nodata ? 1 : 0,
-      (p.club_fallback ? 1 : 0) | (p.real_life_club?.status === 'confirmed' ? 2 : 0) | (p.id_link?.includes('changed') ? 4 : 0) | (p.free_agent || p.retired ? 8 : 0), mask(p.multi_positions)]);
+      (p.club_fallback ? 1 : 0) | (p.real_life_club?.status === 'confirmed' ? 2 : 0) | (p.id_link?.includes('changed') ? 4 : 0) | (p.free_agent || p.retired ? 8 : 0), mask(p.multi_positions),
+      typeof p.goals === 'number' ? p.goals : 0, typeof p.assists === 'number' ? p.assists : 0]);
   }
   listOk++;
 }
 let listDone = false;
-if (!state.r) state = {...state, left: [], start: 0};                                        // una volta sola: rilegge l'elenco per avere tutti i ruoli
+if (state.r !== 2) state = {...state, left: [], start: 0};                                   // una volta sola: rilegge l'elenco per avere gol e assist
 if (!state.left?.length && today - (state.start ?? 0) >= LIST_DAYS) {
   await run([1], readPage);                                                                // la prima pagina dice quante sono
-  if (listOk) state = {r: 1, start: today, pages, left: Array.from({length: pages - 1}, (_, i) => i + 2)};
+  if (listOk) state = {r: 2, sd: state.sd, start: today, pages, left: Array.from({length: pages - 1}, (_, i) => i + 2)};
 }
 if (state.left?.length) {
   const left = new Set(state.left), first = state.left.slice(0, Math.max(0, MAX - listOk));
@@ -184,6 +202,7 @@ console.log(`Elenco: ${listOk} pagine lette, ${listed100} giocatori. Restano ${r
 
 // 2. Schede singole
 const age = id => details.has(id) ? today - details.get(id)[6] : Infinity;
+const old = id => { const v = details.get(id); return !!v && v[1] > 0 && v[5]?.length > 0 && v[5][0].length < 6; };  // scheda letta prima che si salvassero gol e assist
 const noProj = id => data.get(id)?.[0] === 0;                                               // SoccerRatings non ha una proiezione: niente scheda
 const seen = new Set(), queue = [];
 const add = id => { if (!seen.has(id) && !noProj(id)) { seen.add(id); queue.push(id); } };
@@ -204,11 +223,12 @@ async function mine() {
 const parts = [];
 const group = (name, ids) => { const n = queue.length; ids.forEach(add); parts.push(name + ' ' + (Math.min(queue.length, room) - Math.min(n, room))); };
 
-if (ACCOUNT) try { group('tuoi', (await mine()).filter(id => age(id) >= MARKET_DAYS).sort(oldest)); } catch (e) { console.log('Account non letto:', e.message); }
-group('in vendita', listed.filter(id => age(id) >= MARKET_DAYS).sort(oldest));
+if (ACCOUNT) try { group('tuoi', (await mine()).filter(id => old(id) || age(id) >= MARKET_DAYS).sort(oldest)); } catch (e) { console.log('Account non letto:', e.message); }
+group('in vendita', listed.filter(id => old(id) || age(id) >= MARKET_DAYS).sort(oldest));
 const inSale = new Set(listed);
 group('cambiati', [...details.keys()].filter(id => data.get(id)?.[0] > 0 && data.get(id)[0] !== details.get(id)[7]).sort(oldest)); // la proiezione non è più quella della scheda
 group('riletti', [...details.keys()].filter(id => !inSale.has(id) && age(id) >= OLD_DAYS).sort(oldest).slice(0, OLD_MAX));
+group('senza gol', [...details.keys()].filter(old).sort(oldest).slice(0, 300));
 // Mai letti, dal più giovane al più vecchio: l'elenco arriva già ordinato e si legge solo quanto serve a riempire il giro
 const young = [];
 try {
@@ -232,18 +252,20 @@ await run(todo, async id => {
   if (typeof o === 'number' && o > 0) {
     data.set(id, [o, today]); ok++;
     const cl = Array.isArray(x.club_minutes) ? x.club_minutes.slice().sort((a, b) => (b.minutes || 0) - (a.minutes || 0)).slice(0, 4)
-      .map(c => [c.team_name || '', (c.country_id || '') + '-' + (c.division ?? ''), c.minutes || 0, c.base_rating ?? null]) : [];
+      .map(c => [c.team_name || '', (c.country_id || '') + '-' + (c.division ?? ''), c.minutes || 0, c.base_rating ?? null, c.goals || 0, c.assists || 0]) : [];
+    if (/^\d{4}-\d\d-\d\d$/.test(x.match_data_updated_date || '') && x.match_data_updated_date > (state.sd || '')) state.sd = x.match_data_updated_date;
     details.set(id, [x.base_rating ?? null, x.total_minutes ?? 0, x.position || '', skills(x.current_rating), skills(x.projected_rating), cl, today, o]);
   } else { data.set(id, [0, today]); details.delete(id); none++; }
 });
 console.log(`Schede lette: ${ok} con proiezione, ${none} senza, ${fail} errori.`);
-save(OUTDIR, data); saveDetails(OUTDIR, details); savePool(OUTDIR, pool); saveRoles(OUTDIR, pool); saveMinutes(PREVDIR, OUTDIR, pool, listDone);
+save(OUTDIR, data); saveDetails(OUTDIR, details); savePool(OUTDIR, pool); saveRoles(OUTDIR, pool); const nst = saveStats(OUTDIR, pool, state.sd); saveMinutes(PREVDIR, OUTDIR, pool, listDone);
 writeFileSync(join(OUTDIR, 'state.json'), JSON.stringify(state));
 console.log('Salvate:', data.size, 'proiezioni e', details.size, 'schede in', OUTDIR);
 const has = [...data.values()].filter(v => v[0] > 0).length, inMarket = listed.filter(id => details.has(id)).length;
 const report = [`Proiezioni salvate: **${has}** su ${all.length} giocatori`,
   `Elenco completo: ${listOk} pagine lette in questo giro` + (state.left?.length ? `, ne restano ${state.left.length} per il prossimo` : listDone ? ', giro intero finito' : ', già aggiornato oggi'),
   `Schede "i" lette: **${ok + none}** (${parts.join(', ')})`, `Schede salvate in tutto: **${details.size}** · in vendita coperti: ${inMarket} su ${listed.length}`,
+  `Statistiche reali: ${nst} giocatori, aggiornate al ${state.sd || '?'}`,
   `Errori: ${fail} · risposte 429: ${limited}`, why ? `Fermato prima: ${why}` : 'Giro completato'];
 console.log(report.join('\n').replaceAll('**', ''));
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, '### Proiezioni\n' + report.map(x => '- ' + x).join('\n') + '\n');
