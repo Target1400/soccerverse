@@ -79,6 +79,12 @@ jobs:
         timeout-minutes: 15
         run: node tools/players.mjs prev out
 
+      - name: Copia l'elenco cifrato degli account da seguire per le voci di mercato
+        if: steps.prima.outputs.leggi == 'si'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: node tools/voci.mjs agenti prev out
+
       - name: Pubblica sul ramo data
         if: steps.prima.outputs.leggi == 'si'
         run: |
