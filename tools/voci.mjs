@@ -1,6 +1,6 @@
 // Voci di mercato nella scheda «i»: solo per gli assistiti di chi ha un codice. Il file tools/voci.bin è cifrato e lo legge solo il sito.
 // Uso: 1) node tools/voci.mjs agenti prev out                 (GitHub Actions) copia dal sito l'elenco, già cifrato, degli account da seguire
-//      2) node tools/voci.mjs lista CHIAVE CARTELLA           scrive CARTELLA/lista.json: chi va controllato adesso (al massimo MAX nomi). In CARTELLA servono agenti.bin, squadre.json, pool.gz e details/ del ramo data
+//      2) node tools/voci.mjs lista CHIAVE CARTELLA           scrive CARTELLA/lista.json: chi va controllato adesso (al massimo MAX nomi). In CARTELLA servono agenti.bin, pool.gz e details/ del ramo data
 //      3) node tools/voci.mjs scrivi CHIAVE CARTELLA scelte.json   controlla le scelte e scrive tools/voci.bin
 // CHIAVE è un file che contiene la chiave privata (riga "const MCK = '…'" del sito, nel repository privato). Non copiarla mai qui. CARTELLA sta fuori dal repository.
 // scelte.json: {visti:{id:[voce,…]}, togli:[{id,url}]}   [] = cercato, nessuna voce. voce: {k,it,en,fr,src,url,day}; k = o offerta, i interesse, r rinnovo, p prestito, t trattativa
@@ -21,13 +21,6 @@ if (CMD === 'agenti') {
     if (!r.ok || b.length < 284 || b.length > 1e5 || !/octet-stream/.test(r.headers.get('content-type') || '')) throw new Error('risposta ' + r.status);
     writeFileSync(f, b); console.log('Elenco degli account aggiornato');
   } catch (e) { console.log('Elenco non letto (' + e.message + '): resta il precedente'); if (existsSync(old)) copyFileSync(old, f); }
-  // nomi dei club reali, per riconoscere i giocatori durante la ricerca
-  const oq = join(A, 'squadre.json'), nq = join(B, 'squadre.json');
-  try {
-    const r = await fetch('https://baseratings.soccerratings.org/api/export/base-ratings', {headers: {'User-Agent': 'SoccerverseTacticalAssistant/1.0 (+https://target1400.github.io/soccerverse/)'}, signal: AbortSignal.timeout(60000)}); if (!r.ok) throw new Error('risposta ' + r.status);
-    const q = {}; for (const l of (await r.text()).replace(/^\uFEFF/, '').split('\n').slice(1)) { const m = /^(\d+),(?:"([^"]*)"|([^,]*)),/.exec(l); if (m) q[m[1]] = m[2] ?? m[3]; }
-    if (Object.keys(q).length < 1000) throw new Error('elenco troppo corto'); writeFileSync(nq, JSON.stringify(q)); console.log('Club: ' + Object.keys(q).length);
-  } catch (e) { console.log('Club non letti (' + e.message + '): resta il file precedente'); if (existsSync(oq)) copyFileSync(oq, nq); }
   process.exit(0);
 }
 if (!['lista', 'scrivi'].includes(CMD) || !A || !B) die('comando non valido, leggi le istruzioni in cima al file');
@@ -46,8 +39,12 @@ if (CMD === 'lista') {
   const viva = id => (V.d[id] || []).some(x => gg(x.day) <= VIVA), ogni = id => viva(id) ? (aperto ? 6 : 13) : 28;
   const ora = [...P.values()].map(p => ({p, id: p.player_id, visto: V.t[p.player_id], viva: viva(p.player_id)})).filter(x => !x.visto || gg(x.visto) >= ogni(x.id))
     .sort((a, b) => b.viva - a.viva || !!a.visto - !!b.visto || (a.visto || '').localeCompare(b.visto || '') || (b.p.rating || 0) - (a.p.rating || 0));
-  const Q = existsSync(join(B, 'squadre.json')) ? json(join(B, 'squadre.json')) : {}, club = new Map();
-  if (existsSync(join(B, 'pool.gz'))) for (const r of gunzipSync(readFileSync(join(B, 'pool.gz'))).toString().split('\n')) { const a = r.split(',', 7); if (P.has(+a[0])) club.set(+a[0], {club: Q[a[3]] || '', ruolo: a[6]}); }
+  // club reale: il nome si ricava dalle schede già lette di chi ha giocato in un solo club (il nome più frequente per ogni club)
+  const righe = existsSync(join(B, 'pool.gz')) ? gunzipSync(readFileSync(join(B, 'pool.gz'))).toString().split('\n').map(r => r.split(',', 7)) : [], voti = new Map(), club = new Map();
+  for (const a of righe) { const c = det(+a[0])?.[5]; if (c?.length === 1 && c[0][0]) { const v = voti.get(a[3]) || voti.set(a[3], new Map()).get(a[3]); v.set(c[0][0], (v.get(c[0][0]) || 0) + 1); } }
+  const fq = join(dirname(A), 'tools', 'squadre.json'), Q = existsSync(fq) ? json(fq) : {};   // elenco dei club nel repository privato
+  const nomeClub = k => Q[k] || [...(voti.get(k) || [])].sort((x, y) => y[1] - x[1])[0]?.[0] || '';
+  for (const a of righe) if (P.has(+a[0])) club.set(+a[0], {club: nomeClub(a[3]), ruolo: a[6]});
   const riga = x => ({id: x.id, nome: names.get(x.id) || '', nato: x.p.dob ? new Date(x.p.dob * 1000).toISOString().slice(0, 10) : undefined, naz: x.p.country || x.p.country_id, overall: x.p.rating, ...club.get(x.id), squadre: (det(x.id)?.[5] || []).map(c => `${c[0]} (${c[1]}), ${c[2]} minuti`), visto: x.visto || null, vociAttuali: V.d[x.id] || []});
   writeFileSync(join(B, 'lista.json'), JSON.stringify({agenti: ag.length, tutti: [...P.keys()], restano: Math.max(0, ora.length - MAX), ora: ora.slice(0, MAX).map(riga)}, null, 1));
   console.log(`Account ${ag.length}, assistiti ${P.size}, da controllare adesso ${Math.min(ora.length, MAX)}, rimandati ${Math.max(0, ora.length - MAX)}, mercato ${aperto ? 'aperto' : 'chiuso'}`);
