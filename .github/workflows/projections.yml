@@ -85,6 +85,12 @@ jobs:
         timeout-minutes: 2
         run: node tools/voci.mjs agenti prev out
 
+      - name: Legge dal datapack l'indirizzo delle foto (una volta al giorno)
+        if: steps.prima.outputs.leggi == 'si'
+        continue-on-error: true
+        timeout-minutes: 3
+        run: node tools/foto.mjs prev out
+
       - name: Pubblica sul ramo data
         if: steps.prima.outputs.leggi == 'si'
         run: |
