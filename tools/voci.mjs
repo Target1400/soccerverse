@@ -24,7 +24,7 @@ if (CMD === 'agenti') {
   // nomi dei club reali, per riconoscere i giocatori durante la ricerca
   const oq = join(A, 'squadre.json'), nq = join(B, 'squadre.json');
   try {
-    const r = await fetch('https://baseratings.soccerratings.org/api/export/base-ratings', {signal: AbortSignal.timeout(60000)}); if (!r.ok) throw new Error('risposta ' + r.status);
+    const r = await fetch('https://baseratings.soccerratings.org/api/export/base-ratings', {headers: {'User-Agent': 'SoccerverseTacticalAssistant/1.0 (+https://target1400.github.io/soccerverse/)'}, signal: AbortSignal.timeout(60000)}); if (!r.ok) throw new Error('risposta ' + r.status);
     const q = {}; for (const l of (await r.text()).replace(/^\uFEFF/, '').split('\n').slice(1)) { const m = /^(\d+),(?:"([^"]*)"|([^,]*)),/.exec(l); if (m) q[m[1]] = m[2] ?? m[3]; }
     if (Object.keys(q).length < 1000) throw new Error('elenco troppo corto'); writeFileSync(nq, JSON.stringify(q)); console.log('Club: ' + Object.keys(q).length);
   } catch (e) { console.log('Club non letti (' + e.message + '): resta il file precedente'); if (existsSync(oq)) copyFileSync(oq, nq); }
